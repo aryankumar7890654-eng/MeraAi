@@ -82,9 +82,13 @@ def gemini_stream(api_key, model, system_prompt, messages, temperature):
     if r.status_code != 200:
         raise RuntimeError(f"Gemini error {r.status_code}: {r.text[:600]}")
 
+    r.encoding = "utf-8"  # warna requests Latin-1 maan leta hai aur Hindi text bigad jata hai
     got = False
-    for line in r.iter_lines(decode_unicode=True):
-        if not line or not line.startswith("data:"):
+    for raw in r.iter_lines():  # bytes milte hain, UTF-8 khud decode karte hain
+        if not raw:
+            continue
+        line = raw.decode("utf-8", errors="replace")
+        if not line.startswith("data:"):
             continue
         data = line[5:].strip()
         if not data or data == "[DONE]":
@@ -125,12 +129,13 @@ def ollama_stream(base_url, model, system_prompt, messages, temperature):
     if r.status_code != 200:
         raise RuntimeError(f"Ollama error {r.status_code}: {r.text[:600]}")
 
+    r.encoding = "utf-8"
     got = False
-    for line in r.iter_lines(decode_unicode=True):
-        if not line:
+    for raw in r.iter_lines():
+        if not raw:
             continue
         try:
-            obj = json.loads(line)
+            obj = json.loads(raw.decode("utf-8", errors="replace"))
         except ValueError:
             continue
         if obj.get("error"):
