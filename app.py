@@ -150,32 +150,55 @@ def ollama_stream(base_url, model, system_prompt, messages, temperature):
         raise RuntimeError("Ollama ne khali jawab diya.")
 
 
+# ---------------------------------------------------------------- branding
+BRAND_NAME = os.getenv("BRAND_NAME", "Mera AI")
+BRAND_TAGLINE = os.getenv("BRAND_TAGLINE", "Documents me se jawab, awaaz me sawaal. Likho ya mic dabao.")
+WHATSAPP = os.getenv("WHATSAPP_NUMBER", "")
+CLIENT_MODE = os.getenv("MERAAI_CLIENT_MODE", "") == "1"  # client ke liye simple UI
+
 # ---------------------------------------------------------------- sidebar
 with st.sidebar:
-    st.header("Dimaag (LLM)")
-    provider = st.radio("Engine", ["Gemini API (online)", "Ollama (local)"], horizontal=False)
-
-    if provider.startswith("Gemini"):
-        api_key = st.text_input("Gemini API key", value=os.getenv("GEMINI_API_KEY", ""),
-                                type="password",
-                                help="aistudio.google.com se free key. Ya .env me GEMINI_API_KEY.")
-        model = st.text_input("Model", value="gemini-3.5-flash-lite")
+    if CLIENT_MODE:
+        st.caption(f"{BRAND_NAME} · settings chhupi hui hain")
+        provider = "Gemini API (online)"
+        api_key = os.getenv("GEMINI_API_KEY", "")
+        model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
         base_url = ""
+        system_prompt = DEFAULT_SYSTEM_PROMPT
+        temperature = 0.2
+        history_limit = 12
+        streaming = True
     else:
-        base_url = st.text_input("Ollama URL", value="http://localhost:11434")
-        model = st.text_input("Model", value="llama3.2")
-        api_key = ""
+        st.header("Dimaag (LLM)")
 
-    system_prompt = st.text_area("System prompt", value=DEFAULT_SYSTEM_PROMPT, height=100)
-    temperature = st.slider("Temperature", 0.0, 1.5, 0.7, 0.1)
-    history_limit = st.slider("Kitni purani baatein yaad rakhe", 2, 40, 12, 2)
-    streaming = st.checkbox("Jawab stream ho (word-by-word)", value=True)
+    if not CLIENT_MODE:
+        provider = st.radio("Engine", ["Gemini API (online)", "Ollama (local)"], horizontal=False)
+
+        if provider.startswith("Gemini"):
+            api_key = st.text_input("Gemini API key", value=os.getenv("GEMINI_API_KEY", ""),
+                                    type="password",
+                                    help="aistudio.google.com se free key. Ya .env me GEMINI_API_KEY.")
+            model = st.text_input("Model", value=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"))
+            base_url = ""
+        else:
+            base_url = st.text_input("Ollama URL", value="http://localhost:11434")
+            model = st.text_input("Model", value="llama3.2")
+            api_key = ""
+
+        system_prompt = st.text_area("System prompt", value=DEFAULT_SYSTEM_PROMPT, height=100)
+        temperature = st.slider("Temperature (0 = sabse accurate)", 0.0, 1.5, 0.2, 0.1)
+        history_limit = st.slider("Kitni purani baatein yaad rakhe", 2, 40, 12, 2)
+        streaming = st.checkbox("Jawab stream ho (word-by-word)", value=True)
 
     st.divider()
     st.header("Documents (RAG)")
     use_docs = st.checkbox("Documents se jawab do", value=len(index) > 0,
                            help="Indexed documents me se relevant hisse dhoondh kar AI ko diye jayenge.")
     top_k = st.slider("Kitne hisse dhoondhe", 1, 8, 4)
+    strict = st.checkbox("Sirf documents se jawab (strict)", value=True,
+                         help="On: kamzor match par AI 'documents me nahi mila' bolega, hawa me jawab nahi banayega.")
+    verify = st.checkbox("Jawab verify karo (ek extra check)", value=True,
+                         help="Jawab ke baad AI khud check karta hai ki jawab documents me hai ya nahi. Thoda slow.")
 
     uploads = st.file_uploader("PDF / TXT / MD / CSV", accept_multiple_files=True,
                                type=["pdf", "txt", "md", "markdown", "csv"])
@@ -190,13 +213,15 @@ with st.sidebar:
             for i, up in enumerate(uploads, 1):
                 bar.progress((i - 1) / len(uploads), text=f"{up.name} padh raha hoon...")
                 try:
-                    text = rag.read_document(up.name, up.getvalue())
-                    chunks = rag.chunk_text(text)
-                    if not chunks:
+                    pages = rag.read_document_pages(up.name, up.getvalue())
+                    pairs = rag.chunk_pages(pages)
+                    if not pairs:
                         raise rag.RagError("isme text nahi mila.")
+                    chunks = [c for _, c in pairs]
+                    page_nos = [n for n, _ in pairs]
                     vectors = rag.embed_texts(api_key.strip(), chunks)
                     index.remove_source(up.name)  # dobara upload par purana hatao
-                    index.add(up.name, chunks, vectors)
+                    index.add(up.name, chunks, vectors, pages=page_nos)
                     added += len(chunks)
                 except rag.RagError as e:
                     st.error(f"{up.name}: {e}")
@@ -295,8 +320,27 @@ def build_llm_messages(prompt: str, hits: list[dict]) -> list[dict]:
     return history[:-1] + [{"role": "user", "content": augmented}]
 
 
-st.title("Mera AI")
-st.caption("Documents me se jawab, awaaz me sawaal. Likho ya mic dabao.")
+def verify_answer(context: str, answer: str) -> tuple[bool | None, str]:
+    """Jawab sach me documents se hai ya nahi - ek chhota extra LLM check."""
+    prompt = (f"DOCUMENTS:\n{context}\n\nANSWER:\n{answer}\n\n"
+              "Kya yeh ANSWER sirf DOCUMENTS ke aadhar par hai? "
+              "Pehli line me sirf OK ya NOT_OK likho, agle line me ek chhota kaaran.")
+    messages = [{"role": "user", "content": prompt}]
+    try:
+        if provider.startswith("Gemini"):
+            text = "".join(gemini_stream(api_key.strip(), model.strip(), "", messages, 0.0))
+        else:
+            text = "".join(ollama_stream(base_url.strip(), model.strip(), "", messages, 0.0))
+    except RuntimeError:
+        return None, ""
+    lines = [l.strip() for l in text.strip().splitlines() if l.strip()]
+    if not lines:
+        return None, ""
+    return lines[0].upper().startswith("OK"), " ".join(lines[1:])[:300]
+
+
+st.title(BRAND_NAME)
+st.caption(BRAND_TAGLINE)
 
 for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
@@ -304,7 +348,8 @@ for msg in st.session_state.messages:
         if msg.get("sources"):
             with st.expander("Documents ke hisse"):
                 for i, hit in enumerate(msg["sources"], 1):
-                    st.markdown(f"**[{i}] {hit['source']}** · score {hit['score']:.2f}")
+                    page = hit.get("page") or 1
+                    st.markdown(f"**[{i}] {hit['source']}, page {page}** · score {hit['score']:.2f}")
                     st.caption(hit["text"][:400] + ("..." if len(hit["text"]) > 400 else ""))
         if msg.get("audio"):
             st.audio(msg["audio"], format="audio/mp3")
@@ -322,12 +367,23 @@ def answer_prompt(prompt: str):
         try:
             with st.spinner("Documents me dhoondh raha hoon..."):
                 qvec = rag.embed_texts(api_key.strip(), [prompt], task_type="RETRIEVAL_QUERY")
-                hits = index.search(qvec[0], k=top_k)
+                hits = index.search(qvec[0], k=top_k, query_text=prompt,
+                                    min_score=rag.MIN_SCORE if strict else 0.0)
         except rag.RagError as e:
             st.warning(f"Documents search nahi hue, bina documents jawab de raha hoon: {e}")
             hits = []
 
     llm_messages = build_llm_messages(prompt, hits)
+
+    if use_docs and strict and len(index) and not hits:
+        # kamzor match: AI ko call hi nahi karte, saaf inkaar
+        answer = "Documents me iska jawab nahi mila."
+        with st.chat_message("assistant"):
+            st.warning(answer)
+        st.session_state.messages.append({"role": "assistant", "content": answer})
+        store.add_message(con, conv_id, "user", prompt)
+        store.add_message(con, conv_id, "assistant", answer)
+        return
 
     with st.chat_message("assistant"):
         if provider.startswith("Gemini"):
@@ -356,8 +412,17 @@ def answer_prompt(prompt: str):
         if hits:
             with st.expander("Documents ke hisse"):
                 for i, hit in enumerate(hits, 1):
-                    st.markdown(f"**[{i}] {hit['source']}** · score {hit['score']:.2f}")
+                    page = hit.get("page") or 1
+                    st.markdown(f"**[{i}] {hit['source']}, page {page}** · score {hit['score']:.2f}")
                     st.caption(hit["text"][:400] + ("..." if len(hit["text"]) > 400 else ""))
+
+        if verify and hits and answer.strip():
+            with st.spinner("Jawab verify kar raha hoon..."):
+                ok, note = verify_answer(rag.build_context(hits), answer)
+            if ok is True:
+                st.success("Verify: jawab documents se match karta hai.")
+            elif ok is False:
+                st.warning(f"Verify: dhyaan do - {note or 'jawab documents se poora match nahi karta.'}")
 
         audio_bytes = None
         if use_voice and answer.strip():
@@ -422,3 +487,7 @@ elif audio_value is not None:
         st.session_state.detected_lang = result["language_code"]
         st.info(f"Mic se suna: {result['transcript']}")
         answer_prompt(result["transcript"])
+
+if WHATSAPP:
+    st.divider()
+    st.caption(f"Madad chahiye? [WhatsApp par baat karo](https://wa.me/{WHATSAPP})")
