@@ -43,7 +43,14 @@ load_dotenv()
 
 DATA_DIR = Path(os.getenv("MERAAI_DATA_DIR") or (Path(__file__).parent / "data"))
 
-st.set_page_config(page_title="Mera AI", page_icon="AI", layout="wide")
+# ---------------------------------------------------------------- branding
+BRAND_NAME = os.getenv("BRAND_NAME", "Mera AI")
+BRAND_TAGLINE = os.getenv("BRAND_TAGLINE", "Documents me se jawab, awaaz me sawaal. Likho ya mic dabao.")
+WHATSAPP = os.getenv("WHATSAPP_NUMBER", "")
+APP_ICON = os.getenv("APP_ICON", "🤖")  # emoji ya image ka URL
+CLIENT_MODE = os.getenv("MERAAI_CLIENT_MODE", "") == "1"  # client ke liye simple UI
+
+st.set_page_config(page_title=BRAND_NAME, page_icon=APP_ICON, layout="wide")
 
 
 # ---------------------------------------------------------------- resources
@@ -149,12 +156,6 @@ def ollama_stream(base_url, model, system_prompt, messages, temperature):
     if not got:
         raise RuntimeError("Ollama ne khali jawab diya.")
 
-
-# ---------------------------------------------------------------- branding
-BRAND_NAME = os.getenv("BRAND_NAME", "Mera AI")
-BRAND_TAGLINE = os.getenv("BRAND_TAGLINE", "Documents me se jawab, awaaz me sawaal. Likho ya mic dabao.")
-WHATSAPP = os.getenv("WHATSAPP_NUMBER", "")
-CLIENT_MODE = os.getenv("MERAAI_CLIENT_MODE", "") == "1"  # client ke liye simple UI
 
 # ---------------------------------------------------------------- sidebar
 with st.sidebar:
